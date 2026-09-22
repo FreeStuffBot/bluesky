@@ -1,10 +1,10 @@
 import { BskyAgent } from '@atproto/api'
-import { env } from './server'
 import type { AppBskyEmbedExternal, AppBskyEmbedImages, AppBskyRichtextFacet } from '@atproto/api'
 import type { Product } from 'freestuff'
 import type { BlobRef } from '@atproto/lexicon'
 import { buildHashtags, buildTextFacets, getStoreDisplayName } from './bluesky-utils'
 import { notifyDiscordWebhook } from './discord'
+import type { BlueskyAccountConfig } from './accounts'
 
 // HTMLRewriter is a Cloudflare Workers built-in (not in @types/node)
 declare class HTMLRewriter {
@@ -21,17 +21,13 @@ type BlueskyPost = {
   store?: string | { code?: string; name?: string }
 }
 
-async function createAgent() {
-  if (!env) {
-    throw new Error('Environment variables are not loaded')
-  }
-
-  const service = env.BSKY_SERVICE_URL ?? 'https://bsky.social'
+async function createAgent(account: BlueskyAccountConfig) {
+  const service = account.serviceUrl ?? 'https://bsky.social'
   const agent = new BskyAgent({ service })
 
   await agent.login({
-    identifier: env.BSKY_IDENTIFIER,
-    password: env.BSKY_PASSWORD,
+    identifier: account.identifier,
+    password: account.password,
   })
 
   return agent
@@ -265,13 +261,18 @@ type BlueskyEmbed =
   | (AppBskyEmbedExternal.Main & { $type: 'app.bsky.embed.external' })
   | (AppBskyEmbedImages.Main & { $type: 'app.bsky.embed.images' })
 
-export async function postProduct(post: BlueskyPost) {
+export async function postProduct(
+  post: BlueskyPost,
+  account: BlueskyAccountConfig,
+  accountName: string,
+  discordWebhookUrl?: string,
+) {
   const text = String(post.text ?? '').trim()
   if (!text) {
     throw new Error('Bluesky post text is missing or empty')
   }
 
-  const agent = await createAgent()
+  const agent = await createAgent(account)
   const did = agent.session?.did
   if (!did) {
     throw new Error('Unable to resolve authenticated DID')
@@ -326,12 +327,12 @@ export async function postProduct(post: BlueskyPost) {
       embed,
       langs: ['en-US'],
     })
-    console.log(`Successfully posted: "${post.title ?? 'unknown'}"`)
+    console.log(`Successfully posted to ${accountName}: "${post.title ?? 'unknown'}"`)
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
-    const details = [`Product: ${post.title ?? 'unknown'}`, `Error: ${errorMessage}`].join('\n')
-    console.error(`Post failed for "${post.title ?? 'unknown'}": ${errorMessage}`)
-    await notifyDiscordWebhook('Bluesky post failed', details)
+    const details = [`Account: ${accountName}`, `Product: ${post.title ?? 'unknown'}`, `Error: ${errorMessage}`].join('\n')
+    console.error(`Post to ${accountName} failed for "${post.title ?? 'unknown'}": ${errorMessage}`)
+    await notifyDiscordWebhook(discordWebhookUrl, 'Bluesky post failed', details)
     throw error
   }
 }

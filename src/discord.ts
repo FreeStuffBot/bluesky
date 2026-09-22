@@ -1,10 +1,8 @@
-import { env } from './server'
-
 const WEBHOOK_USERNAME = 'FreeStuff · Bluesky'
 const WEBHOOK_AVATAR = 'https://web-cdn.bsky.app/static/favicon-32x32.png'
 
-export async function notifyDiscordWebhook(message: string, details?: string) {
-  const webhookUrl = env?.DISCORD_WEBHOOK_URL?.trim()
+export async function notifyDiscordWebhook(webhook: string | undefined, message: string, details?: string) {
+  const webhookUrl = webhook?.trim()
   if (!webhookUrl) return
 
   const payload = {

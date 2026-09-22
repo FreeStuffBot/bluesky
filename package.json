@@ -13,7 +13,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy --minify",
-    "cf-typegen": "wrangler types --env-interface CloudflareBindings"
+    "cf-typegen": "wrangler types --env-interface CloudflareBindings",
+    "test": "bun test"
   },
   "dependencies": {
     "@atproto/api": "^0.15.0",
@@ -21,6 +22,7 @@
     "hono": "^4.12.15"
   },
   "devDependencies": {
+    "@types/bun": "^1.4.2",
     "@types/node": "^25.6.0",
     "wrangler": "^4.85.0"
   }
