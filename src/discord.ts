@@ -18,6 +18,7 @@ export async function notifyDiscordWebhook(webhook: string | undefined, message:
         'content-type': 'application/json',
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
     })
   } catch (err) {
     console.error('Failed to send Discord webhook notification:', err)

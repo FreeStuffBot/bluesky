@@ -1,4 +1,4 @@
-import type { Product } from 'freestuff'
+import type { PostingProduct as Product } from './product'
 import type { AppBskyRichtextFacet } from '@atproto/api'
 
 export function getStarRating(rating: number): string {

@@ -8,6 +8,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-02-10",
   "keep_vars": true,
+  "durable_objects": {
+    "bindings": [
+      { "name": "SATELLITE_CONFIG", "class_name": "SatelliteConfig" },
+      { "name": "POST_JOBS", "class_name": "PostJob" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["SatelliteConfig", "PostJob"] }
+  ],
   "observability": {
     "logs": {
       "enabled": true,

@@ -1,4 +1,4 @@
-import type { Product } from 'freestuff'
+import type { PostingProduct as Product } from './product'
 
 export type BlueskyAccountConfig = {
   identifier: string
@@ -6,6 +6,15 @@ export type BlueskyAccountConfig = {
   serviceUrl?: string
   enabled?: boolean
   productTypes?: string[]
+}
+
+export type AccountMap = Record<string, BlueskyAccountConfig>
+
+export function parseAccounts(value: unknown): AccountMap | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const entries = Object.entries(value)
+  if (!entries.every(([name, account]) => name.trim().length > 0 && isAccountConfig(account))) return undefined
+  return Object.fromEntries(entries)
 }
 
 function isAccountConfig(value: unknown): value is BlueskyAccountConfig {
@@ -18,10 +27,20 @@ function isAccountConfig(value: unknown): value is BlueskyAccountConfig {
     && account.identifier.trim().length > 0
     && typeof account.password === 'string'
     && account.password.length > 0
-    && (account.serviceUrl === undefined || typeof account.serviceUrl === 'string')
+    && (account.serviceUrl === undefined || isHttpUrl(account.serviceUrl))
     && (account.enabled === undefined || typeof account.enabled === 'boolean')
     && (account.productTypes === undefined
       || (Array.isArray(account.productTypes) && account.productTypes.every(type => typeof type === 'string')))
+}
+
+export function isHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  try {
+    const url = new URL(value)
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+  } catch {
+    return false
+  }
 }
 
 export function parseAccountMeta(raw?: string): Record<string, BlueskyAccountConfig> | undefined {
@@ -30,20 +49,10 @@ export function parseAccountMeta(raw?: string): Record<string, BlueskyAccountCon
   }
 
   try {
-    const value: unknown = JSON.parse(raw)
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      return undefined
-    }
-
-    const entries = Object.entries(value)
-    if (!entries.every(([name, account]) => name.length > 0 && isAccountConfig(account))) {
-      console.warn('Invalid account entry in BSKY_ACCOUNTS')
-      return undefined
-    }
-
-    return Object.fromEntries(entries)
-  } catch (error) {
-    console.warn('Failed to parse BSKY_ACCOUNTS JSON:', error)
+    return parseAccounts(JSON.parse(raw))
+  } catch {
+    // Parser errors may include credentials, so do not log their messages.
+    console.warn('Invalid BSKY_ACCOUNTS JSON')
     return undefined
   }
 }

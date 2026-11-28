@@ -1,6 +1,6 @@
 import { BskyAgent } from '@atproto/api'
-import type { AppBskyEmbedExternal, AppBskyEmbedImages, AppBskyRichtextFacet } from '@atproto/api'
-import type { Product } from 'freestuff'
+import type { AppBskyEmbedExternal, AppBskyEmbedImages } from '@atproto/api'
+import type { PostingProduct as Product } from './product'
 import type { BlobRef } from '@atproto/lexicon'
 import { buildHashtags, buildTextFacets, getStoreDisplayName } from './bluesky-utils'
 import { notifyDiscordWebhook } from './discord'
@@ -21,12 +21,37 @@ type BlueskyPost = {
   store?: string | { code?: string; name?: string }
 }
 
+export type PostDelivery = {
+  recordKey: string
+  createdAt: string
+}
+
+async function existingPost(agent: BskyAgent, did: string, delivery: PostDelivery): Promise<string | undefined> {
+  try {
+    const result = await agent.com.atproto.repo.getRecord({
+      repo: did, collection: 'app.bsky.feed.post', rkey: delivery.recordKey,
+    })
+    if (result.data.value.createdAt !== delivery.createdAt) throw new Error('Post record key collision')
+    return result.data.uri
+  } catch (error) {
+    if (error && typeof error === 'object' && 'error' in error && error.error === 'RecordNotFound') return undefined
+    throw error
+  }
+}
+
 async function createAgent(account: BlueskyAccountConfig) {
   const service = account.serviceUrl ?? 'https://bsky.social'
-  const agent = new BskyAgent({ service })
+  const agent = new BskyAgent({
+    service,
+    fetch: new Proxy(fetch, {
+      apply(target, receiver, [input, init]) {
+        return target.call(receiver, input, { ...init, signal: AbortSignal.timeout(20_000) })
+      },
+    }),
+  })
 
   await agent.login({
-    identifier: account.identifier,
+    identifier: account.identifier.trim(),
     password: account.password,
   })
 
@@ -124,7 +149,7 @@ export function createPostText(product: Product, productUrl?: string) {
 const MAX_EXTERNAL_EMBED_THUMB_SIZE = 1_000_000
 
 async function fetchImageBlob(imageUrl: string): Promise<Blob> {
-  const response = await fetch(imageUrl)
+  const response = await fetch(imageUrl, { signal: AbortSignal.timeout(10_000) })
   if (!response.ok) {
     throw new Error(`Failed to fetch image from ${imageUrl}: ${response.status} ${response.statusText}`)
   }
@@ -145,6 +170,7 @@ async function fetchOgCard(url: string): Promise<OgCard> {
   try {
     response = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; bot)' },
+      signal: AbortSignal.timeout(10_000),
     })
   } catch {
     console.warn(`Failed to reach ${url} for OG card, skipping`)
@@ -197,7 +223,7 @@ async function fetchResizedImageBlob(imageUrl: string, maxSize: number): Promise
     const resizeUrl = `https://images.weserv.nl/?url=${encodeURIComponent(imageUrl)}&w=${w}&output=webp&q=${q}`
     let response: Response
     try {
-      response = await fetch(resizeUrl)
+      response = await fetch(resizeUrl, { signal: AbortSignal.timeout(10_000) })
     } catch {
       // weserv.nl is unreachable — bail out immediately rather than retrying
       console.warn('images.weserv.nl is unreachable, skipping resize')
@@ -265,6 +291,7 @@ export async function postProduct(
   post: BlueskyPost,
   account: BlueskyAccountConfig,
   accountName: string,
+  delivery: PostDelivery,
   discordWebhookUrl?: string,
 ) {
   const text = String(post.text ?? '').trim()
@@ -277,6 +304,10 @@ export async function postProduct(
   if (!did) {
     throw new Error('Unable to resolve authenticated DID')
   }
+
+  // Recover a post that succeeded remotely before a timeout or Worker restart.
+  const existing = await existingPost(agent, did, delivery)
+  if (existing) return existing
 
   let embed: BlueskyEmbed | undefined
   const storeNameForEmbed = getStoreDisplayName(post.store)
@@ -321,17 +352,26 @@ export async function postProduct(
   const facets = buildTextFacets(text)
 
   try {
-    await agent.post({
-      text,
-      facets,
-      embed,
-      langs: ['en-US'],
+    const response = await agent.com.atproto.repo.createRecord({
+      repo: did,
+      collection: 'app.bsky.feed.post',
+      rkey: delivery.recordKey,
+      record: {
+        $type: 'app.bsky.feed.post',
+        text,
+        facets,
+        embed,
+        langs: ['en-US'],
+        createdAt: delivery.createdAt,
+      },
     })
     console.log(`Successfully posted to ${accountName}: "${post.title ?? 'unknown'}"`)
+    return response.data.uri
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error)
-    const details = [`Account: ${accountName}`, `Product: ${post.title ?? 'unknown'}`, `Error: ${errorMessage}`].join('\n')
-    console.error(`Post to ${accountName} failed for "${post.title ?? 'unknown'}": ${errorMessage}`)
+    const recovered = await existingPost(agent, did, delivery)
+    if (recovered) return recovered
+    const details = [`Account: ${accountName}`, `Product: ${post.title ?? 'unknown'}`].join('\n')
+    console.error(`Post to ${accountName} failed`)
     await notifyDiscordWebhook(discordWebhookUrl, 'Bluesky post failed', details)
     throw error
   }
