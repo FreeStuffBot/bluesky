@@ -51,6 +51,7 @@ describe('SDK event parsing and durable serialization', () => {
     expect(snapshot.images).toEqual([])
     expect(structuredClone(snapshot)).toEqual(snapshot)
     expect('flags' in snapshot).toBe(false)
+    expect(snapshot.isTrash).toBe(true)
   })
 
   test('continues to ignore authenticated events with no posting handler', () => {

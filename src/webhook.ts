@@ -1,7 +1,7 @@
 import { newSignedMessageVerifier, type FsbEvent } from 'freestuff'
 import { parseEpochTimestamp, parseEvent } from 'freestuff/parser'
 import type { ProductInput as Product } from './product'
-import { COMPATIBILITY_DATE, parseSatelliteConfig } from './config'
+import { COMPATIBILITY_DATE, parseSatelliteConfig, resolveSatelliteConfig } from './config'
 
 // These reasons contain no request bodies, credentials, or raw SDK exceptions.
 export class WebhookRejection extends Error {
@@ -10,7 +10,7 @@ export class WebhookRejection extends Error {
   }
 }
 
-export function verifyEvent(body: ArrayBuffer, headers: Headers, publicKey: string): FsbEvent | undefined {
+export function verifyEvent(body: ArrayBuffer, headers: Headers, publicKey: string, env: { BSKY_ACCOUNTS?: string } = {}): FsbEvent | undefined {
   const timestamp = headers.get('webhook-timestamp') || ''
   const deliveredAt = parseEpochTimestamp(timestamp)
   // The SDK checks old timestamps; additionally reject dates far in the future.
@@ -35,7 +35,8 @@ export function verifyEvent(body: ArrayBuffer, headers: Headers, publicKey: stri
     || !Number.isFinite(Date.parse(event.timestamp))) throw new WebhookRejection('invalid_event')
   if (headers.get('x-compatibility-date') !== COMPATIBILITY_DATE) throw new WebhookRejection('incompatible_compatibility_date')
   if (event.type === 'fsb:event:config_updated') {
-    if (!parseSatelliteConfig(event.data)) throw new WebhookRejection('invalid_configuration')
+    const settings = parseSatelliteConfig(event.data)
+    if (!settings || !resolveSatelliteConfig(settings, env)) throw new WebhookRejection('invalid_configuration')
   } else if (event.type === 'fsb:event:announcement_created') {
     if (!event.data || typeof event.data !== 'object') throw new WebhookRejection('invalid_announcement')
     const products = announcementProducts(event.data)
@@ -56,6 +57,9 @@ export function isProduct(value: unknown): value is Product {
   return Number.isSafeInteger(p.id) && Number(p.id) > 0
     && typeof p.title === 'string' && p.title.length > 0
     && typeof p.type === 'string'
+    && (p.flags === undefined || Number.isSafeInteger(p.flags) && Number(p.flags) >= 0 && Number(p.flags) <= 0xFFFFFFFF)
+    && (p.meta === undefined || Array.isArray(p.meta) && p.meta.every(item =>
+      item && typeof item === 'object' && typeof item.key === 'string' && typeof item.value === 'string'))
     && Array.isArray(p.urls) && p.urls.every(isUrl)
     && (p.images === undefined || Array.isArray(p.images) && p.images.every(isUrl))
     && (p.description === undefined || Array.isArray(p.description) && p.description.every(d =>

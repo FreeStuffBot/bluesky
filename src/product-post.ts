@@ -1,8 +1,14 @@
 import type { PostingProduct as Product } from './product'
-import { createPostText, postProduct, type PostDelivery } from './bluesky'
+import { postProduct, type PostDelivery } from './bluesky'
+import { createPostContent } from './post-text'
+import { resolveProductMentions, type StoreMentions } from './mentions'
 import type { AccountMap } from './accounts'
 
-export async function sendProductPost(product: Product, to: string, accountMeta: AccountMap, bindings: { DISCORD_WEBHOOK_URL?: string }, delivery: PostDelivery) {
+export async function sendProductPost(
+  product: Product, to: string, accountMeta: AccountMap,
+  bindings: { DISCORD_WEBHOOK_URL?: string }, delivery: PostDelivery,
+  storeMentions?: StoreMentions, resolveHandle: (handle: string) => Promise<string | null> = async () => null,
+) {
   const account = accountMeta[to]
   if (!account) {
     throw new Error(`Unknown Bluesky account: ${to}`)
@@ -13,9 +19,10 @@ export async function sendProductPost(product: Product, to: string, accountMeta:
   const descriptionText = product.description?.find((d) => d.lang === 'en-US')?.text
     || product.description?.[0]?.text
     || 'Free game deal'
+  const mentions = await resolveProductMentions(product, account, storeMentions, resolveHandle)
 
   return await postProduct({
-    text: createPostText(product, productUrl),
+    ...createPostContent(product, productUrl, mentions),
     title: product.title,
     url: productUrl,
     summary: descriptionText,

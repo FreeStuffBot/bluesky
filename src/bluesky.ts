@@ -1,8 +1,7 @@
 import { BskyAgent } from '@atproto/api'
-import type { AppBskyEmbedExternal, AppBskyEmbedImages } from '@atproto/api'
-import type { PostingProduct as Product } from './product'
+import type { AppBskyEmbedExternal, AppBskyEmbedImages, AppBskyRichtextFacet } from '@atproto/api'
 import type { BlobRef } from '@atproto/lexicon'
-import { buildHashtags, buildTextFacets, getStoreDisplayName } from './bluesky-utils'
+import { getStoreDisplayName } from './bluesky-utils'
 import { notifyDiscordWebhook } from './discord'
 import type { BlueskyAccountConfig } from './accounts'
 
@@ -14,6 +13,7 @@ declare class HTMLRewriter {
 
 type BlueskyPost = {
   text: string
+  facets?: AppBskyRichtextFacet.Main[]
   imageUrl?: string
   title?: string
   url?: string
@@ -60,90 +60,6 @@ async function createAgent(account: BlueskyAccountConfig) {
 
 function buildEmbedDescription(text: string, summary?: string) {
   return summary?.trim() || text.slice(0, 240)
-}
-
-export function createPostText(product: Product, productUrl?: string) {
-  const untilString = product.until
-    ? (() => {
-        const untilDate = new Date(product.until)
-        const datePart = new Intl.DateTimeFormat('en-US', { dateStyle: 'long' }).format(untilDate)
-
-        // 24-hour time without seconds
-        const timePart = new Intl.DateTimeFormat('en-GB', {
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
-        }).format(untilDate)
-
-        // Workers run in UTC — append UTC label
-        const tzLabel = 'UTC'
-
-        return ` until ${datePart} ${timePart} ${tzLabel}`
-      })()
-    : ''
-
-  const storeName = getStoreDisplayName(product?.store)
-  const storeSuffix = storeName ? ` on ${storeName}` : ''
-
-  let status = 'FREE'
-  if (product.type === 'timed') {
-    status = 'Free Weekend'
-  } else if (product.type === 'other') {
-    status += ' DLC / Addon'
-  } else if (product.type === 'mobile') {
-    status += ' Mobile Game'
-  } else if (product.type === 'assets') {
-    status += ' Game Dev Assets'
-  }
-
-  const statusLine = `${status}${storeSuffix}${untilString}`
-
-  const resolvedUrl = (productUrl ?? product.urls[0]?.url) || `https://google.com/search?q=${encodeURIComponent(product.title)}`
-
-  const hashtags = buildHashtags(product)
-
-  const BSKY_LIMIT = 300
-  const countGraphemes = (s: string) => [...new Intl.Segmenter().segment(s)].length
-
-  const coreLines: Array<string | null> = [
-    `🆓 ${product.title}`,
-    statusLine,
-    `🔗 ${resolvedUrl}`,
-    `${product.notice ? `ℹ️ ${product.notice}\n` : ''}`.trim() || null,
-    '\n',
-  ]
-
-  const coreText = coreLines.filter(Boolean).join('\n')
-  const hashtagText = hashtags.length ? hashtags.join(' ') : null
-  const fullText = hashtagText ? `${coreText}\n${hashtagText}` : coreText
-
-  // If within limit, return as-is
-  if (countGraphemes(fullText) <= BSKY_LIMIT) return fullText
-
-  // Drop hashtags one by one until it fits
-  const remainingHashtags = [...hashtags]
-  while (remainingHashtags.length > 0) {
-    remainingHashtags.pop()
-    const reduced = remainingHashtags.length
-      ? `${coreText}\n${remainingHashtags.join(' ')}`
-      : coreText
-    if (countGraphemes(reduced) <= BSKY_LIMIT) return reduced
-  }
-
-  // All hashtags dropped and still too long — truncate title
-  const titlePrefix = '🆓 '
-  const titleSuffix = '...'
-  let title = product.title
-  const buildCore = (t: string) =>
-    [`${titlePrefix}${t}${titleSuffix}`, statusLine, `🔗 ${resolvedUrl}`, `${product.notice ? `ℹ️ ${product.notice}\n` : ''}`.trim() || null, '\n']
-      .filter(Boolean)
-      .join('\n')
-
-  while (title.length > 0 && countGraphemes(buildCore(title)) > BSKY_LIMIT) {
-    title = title.slice(0, -1)
-  }
-
-  return buildCore(title)
 }
 
 const MAX_EXTERNAL_EMBED_THUMB_SIZE = 1_000_000
@@ -349,7 +265,7 @@ export async function postProduct(
     }
   }
 
-  const facets = buildTextFacets(text)
+  const facets = post.facets
 
   try {
     const response = await agent.com.atproto.repo.createRecord({

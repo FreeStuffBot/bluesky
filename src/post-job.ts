@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import type { PostingProduct as Product } from './product'
-import { isAccountEnabled } from './accounts'
+import { getFilterReason } from './filters'
 import { accountIdentity, newRecordKey } from './jobs'
 import { sendProductPost } from './product-post'
 import type { Env } from './env'
@@ -44,7 +44,7 @@ export class PostJob extends DurableObject<Env> {
       const config = await this.env.SATELLITE_CONFIG.getByName('config').getConfig()
       const product = job.product
       const entry = Object.entries(config.accounts).find(([, account]) =>
-        accountIdentity(account) === job.identity && isAccountEnabled(account, product.type))
+        accountIdentity(account) === job.identity && getFilterReason(product, account) === undefined)
       if (!entry) {
         await this.finish(job, 'cancelled')
         return
@@ -52,7 +52,8 @@ export class PostJob extends DurableObject<Env> {
       const [name, account] = entry
       const uri = await sendProductPost(job.product, name, { [name]: account }, {
         DISCORD_WEBHOOK_URL: config.discordWebhookUrl,
-      }, { recordKey: job.recordKey, createdAt: job.createdAt })
+      }, { recordKey: job.recordKey, createdAt: job.createdAt }, config.storeMentions,
+      handle => this.env.SATELLITE_CONFIG.getByName('config').resolveMention(handle, account.serviceUrl))
       await this.finish({ ...job, uri }, 'completed')
     } catch {
       console.error('Bluesky job failed; retry scheduled', { attempt: job.attempts })

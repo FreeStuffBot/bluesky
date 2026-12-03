@@ -29,6 +29,9 @@ let loseCreateResponse: boolean
 let failRecordRead: boolean
 let creates: number
 let configReads: number
+let lastLoginPassword: unknown
+let upstreamProduct: Record<string, unknown>
+let handleLookups: string[]
 let records: Map<string, { uri: string; cid: string; value: Record<string, unknown> }>
 
 beforeAll(async () => {
@@ -49,6 +52,9 @@ beforeEach(async () => {
   failRecordRead = false
   creates = 0
   configReads = 0
+  lastLoginPassword = undefined
+  upstreamProduct = { ...product, until: Date.parse('2026-12-01T12:00:00Z') }
+  handleLookups = []
   records = new Map()
   storage = await mkdtemp(resolve(directory, 'storage-'))
   options = {
@@ -83,9 +89,18 @@ beforeEach(async () => {
       }
       if (url.pathname === '/v2/products/123') {
         // Match the monorepo's REST route: data.until is an epoch-millisecond number.
-        return MockResponse.json({ ...product, until: Date.parse('2026-12-01T12:00:00Z') })
+        return MockResponse.json(upstreamProduct)
+      }
+      if (url.pathname.endsWith('/com.atproto.identity.resolveHandle')) {
+        const handle = url.searchParams.get('handle') || ''
+        handleLookups.push(handle)
+        if (handle === 'missing.bsky.social') return MockResponse.json({ error: 'HandleNotFound' }, { status: 400 })
+        return MockResponse.json({ did: handle === 'officialgame.bsky.social'
+          ? 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb' : 'did:plc:cccccccccccccccccccccccc' })
       }
       if (url.pathname.endsWith('/com.atproto.server.createSession')) {
+        const login = await request.json() as { password?: unknown }
+        lastLoginPassword = login.password
         return MockResponse.json({ did, handle: account.identifier, accessJwt: 'access', refreshJwt: 'refresh' })
       }
       if (url.pathname.endsWith('/com.atproto.repo.getRecord')) {
@@ -184,6 +199,42 @@ describe('Worker satellite configuration and durable posting', () => {
     expect(await jobStub().inspect()).toBeUndefined()
   })
 
+  test('persists policy-only satellite settings, uses environment credentials, and picks up password rotation after restart', async () => {
+    const policy = { enabled: true, productTypes: ['keep'] }
+    expect((await event('fsb:event:config_updated', { custom: { accounts: { games: policy } } })).status).toBe(204)
+    expect((await configStub().getConfig()).accounts.games).toMatchObject(account)
+    // Missing environment references must reject the entire update, preserving games.
+    const invalid = await event('fsb:event:config_updated', { custom: { accounts: { unknown: policy } } })
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toMatchObject({ reason: 'invalid_configuration' })
+    expect(Object.keys((await configStub().getConfig()).accounts)).toEqual(['games'])
+    expect(JSON.stringify(await configStub().inspect())).not.toContain(account.password)
+
+    // Exercise recovery through the REST config helper, using the same partial shape.
+    configStatus = 200
+    remoteConfig = { custom: { accounts: { games: policy } } }
+    await configStub().expire()
+    expect((await configStub().getConfig()).accounts.games.password).toBe(account.password)
+    configStatus = 503
+    await restart({ ...options, bindings: { ...options.bindings, BSKY_ACCOUNTS: JSON.stringify({
+      games: { ...account, password: 'rotated-password' },
+      environmentOnly: { identifier: 'unused.test', password: 'unused-password' },
+    }) } })
+    await configStub().expire()
+    const config = await configStub().getConfig()
+    expect(config.accounts.games.password).toBe('rotated-password')
+    expect(Object.keys(config.accounts)).toEqual(['games'])
+    expect(JSON.stringify(await configStub().inspect())).not.toContain('rotated-password')
+    expect((await event('fsb:event:announcement_created', { resolvedProducts: [product] })).status).toBe(204)
+    await jobStub().runAlarm()
+    expect((await jobStub().inspect())?.status).toBe('completed')
+    expect(creates).toBe(1)
+    expect(lastLoginPassword).toBe('rotated-password')
+
+    expect((await event('fsb:event:config_updated', { custom: { accounts: {} } })).status).toBe(204)
+    expect((await configStub().getConfig()).accounts).toEqual({})
+  }, 30_000)
+
   test('rejects unauthenticated and malformed announcements without scheduling posts', async () => {
     const response = await mf.dispatchFetch('https://worker.test/event', { method: 'POST', body: '{}' })
     expect(response.status).toBe(400)
@@ -280,10 +331,77 @@ describe('Worker satellite configuration and durable posting', () => {
     expect(await response.json()).toEqual({
       success: true, status: 'skipped', reason: 'no_matching_accounts',
       productId: '123', productType: 'keep', jobs: 0,
+      skippedAccounts: { assets: 'product_type_disabled' },
     })
     expect(await jobStub().inspect()).toBeUndefined()
     expect(creates).toBe(0)
   })
+
+  test('explains store and trash exclusions and cancels pending jobs after filter changes', async () => {
+    const policy = { productTypes: ['keep'], filters: { default: { excludeTrash: true, stores: { exclude: ['itch'] } } } }
+    expect((await event('fsb:event:config_updated', { custom: { accounts: { games: policy } } })).status).toBe(204)
+    const manual = () => mf.dispatchFetch('https://worker.test/product', {
+      method: 'POST', body: JSON.stringify({ productId: 123 }),
+      headers: { Authorization: 'Bearer test-rest-key', 'Content-Type': 'application/json' },
+    })
+    upstreamProduct = { ...product, store: 'itch', flags: 1 }
+    const storeRejected = await manual()
+    expect(storeRejected.status).toBe(200)
+    expect(await storeRejected.json()).toMatchObject({ status: 'skipped', jobs: 0, skippedAccounts: { games: 'store_filtered' } })
+    upstreamProduct = { ...product, store: 'steam', flags: 1 }
+    const trashRejected = await manual()
+    expect(trashRejected.status).toBe(200)
+    expect(await trashRejected.json()).toMatchObject({ status: 'skipped', jobs: 0, skippedAccounts: { games: 'trash_filtered' } })
+    expect(await jobStub().inspect()).toBeUndefined()
+
+    upstreamProduct = { ...product, store: 'steam', flags: 0 }
+    expect((await manual()).status).toBe(202)
+    expect((await jobStub().inspect())?.product?.isTrash).toBe(false)
+    const changed = { productTypes: ['keep'], filters: { default: { stores: { include: [] } } } }
+    expect((await event('fsb:event:config_updated', { custom: { accounts: { games: changed } } })).status).toBe(204)
+    await jobStub().runAlarm()
+    expect((await jobStub().inspect())?.status).toBe('cancelled')
+    expect(creates).toBe(0)
+  })
+
+  test('posts metadata/store mentions, persists resolution cache, and delivers through failed game lookups', async () => {
+    const gameHandle = 'officialgame.bsky.social'
+    const storeHandle = 'officialstore.bsky.social'
+    const settings = { custom: {
+      accounts: { games: { productTypes: ['keep'], mentions: { stores: true, games: true } } },
+      storeMentions: { epic: storeHandle },
+    } }
+    expect((await event('fsb:event:config_updated', settings)).status).toBe(204)
+    const announced = { ...product, store: 'epic', flags: 0, meta: [{ key: 'social.bluesky', value: gameHandle }] }
+    expect((await event('fsb:event:announcement_created', { resolvedProducts: [announced] })).status).toBe(204)
+    expect((await jobStub().inspect())?.product?.meta).toEqual(announced.meta)
+    await jobStub().runAlarm()
+    expect((await jobStub().inspect())?.status).toBe('completed')
+    const posted = [...records.values()][0].value
+    expect(posted.text).toContain(`Test game @${gameHandle}`)
+    expect(posted.text).toContain(`FREE on @${storeHandle}`)
+    expect(posted.facets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ features: [{ $type: 'app.bsky.richtext.facet#mention', did: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb' }] }),
+      expect.objectContaining({ features: [{ $type: 'app.bsky.richtext.facet#mention', did: 'did:plc:cccccccccccccccccccccccc' }] }),
+    ]))
+    expect(handleLookups.filter(handle => handle === storeHandle)).toHaveLength(1)
+    await restart()
+    expect(await configStub().resolveMention(storeHandle)).toBe('did:plc:cccccccccccccccccccccccc')
+    expect(handleLookups.filter(handle => handle === storeHandle)).toHaveLength(1)
+    expect(await configStub().resolveMention('missing.bsky.social')).toBeNull()
+    expect(await configStub().resolveMention('missing.bsky.social')).toBeNull()
+    expect(handleLookups.filter(handle => handle === 'missing.bsky.social')).toHaveLength(1)
+
+    const second = { ...announced, id: 124, meta: [{ key: 'social.bluesky', value: 'missing.bsky.social' }] }
+    const secondJob = bindings.POST_JOBS.get(bindings.POST_JOBS.idFromName(jobId(second.id, account)))
+    await secondJob.enqueue(second, accountIdentity(account))
+    await secondJob.runAlarm()
+    expect((await secondJob.inspect())?.status).toBe('completed')
+    const secondPost = [...records.values()][1].value
+    expect(secondPost.text).not.toContain('@missing.bsky.social')
+    expect(secondPost.text).toContain(`FREE on @${storeHandle}`)
+    expect(records.size).toBe(2)
+  }, 30_000)
 
   test('cancels pending posts after account removal and queues authenticated manual requests', async () => {
     const response = await mf.dispatchFetch('https://worker.test/product', {

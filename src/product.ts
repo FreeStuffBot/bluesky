@@ -12,12 +12,15 @@ export type PostingProduct = Pick<Product, 'id' | 'title'> & {
   notice?: Product['notice'] | null
   until?: string | null
   store?: Product['store'] | (string & {}) | { code?: string; name?: string } | null
+  isTrash?: boolean
+  meta?: { key: string; value: string }[]
 }
 
 // FreeStuff's REST route returns expiry timestamps as epoch milliseconds;
 // older deliveries may use ISO strings. The SDK parser handles both.
-export type ProductInput = Omit<PostingProduct, 'until'> & {
+export type ProductInput = Omit<PostingProduct, 'until' | 'isTrash'> & {
   until?: string | number | null
+  flags?: number
 }
 
 export function toPostingProduct(product: Product): PostingProduct {
@@ -33,5 +36,7 @@ export function toPostingProduct(product: Product): PostingProduct {
     notice: product.notice,
     until: product.until?.toISOString() ?? null,
     store: product.store,
+    isTrash: typeof product.flags.getBits() === 'number' ? product.flags.has('TRASH') : undefined,
+    meta: product.meta?.filter(item => String(item.key) === 'social.bluesky').map(({ key, value }) => ({ key, value })),
   }
 }

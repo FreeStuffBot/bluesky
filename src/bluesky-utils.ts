@@ -1,5 +1,5 @@
 import type { PostingProduct as Product } from './product'
-import type { AppBskyRichtextFacet } from '@atproto/api'
+
 
 export function getStarRating(rating: number): string {
   const fullStars = Math.round(rating / 20)
@@ -56,44 +56,6 @@ export function getLocalizedDescription(
 
 export function utf8ByteIndex(text: string, charIndex: number): number {
   return new TextEncoder().encode(text.slice(0, charIndex)).length
-}
-
-function matchByteRange(text: string, match: RegExpExecArray): { byteStart: number; byteEnd: number } {
-  const encoder = new TextEncoder()
-  const byteStart = encoder.encode(text.slice(0, match.index)).length
-  const byteEnd = byteStart + encoder.encode(match[0]).length
-  return { byteStart, byteEnd }
-}
-
-export function buildTextFacets(text: string): AppBskyRichtextFacet.Main[] | undefined {
-  const facets: AppBskyRichtextFacet.Main[] = []
-
-  const urlRegex = /\bhttps?:\/\/[\w\-./?&=%#~+]+/gi
-  let match: RegExpExecArray | null
-
-  while ((match = urlRegex.exec(text))) {
-    const { byteStart, byteEnd } = matchByteRange(text, match)
-    facets.push({
-      $type: 'app.bsky.richtext.facet',
-      index: { byteStart, byteEnd },
-      features: [{ $type: 'app.bsky.richtext.facet#link', uri: match[0] }],
-    })
-  }
-
-  const hashtagRegex = /#([a-zA-Z0-9]+)/g
-
-  while ((match = hashtagRegex.exec(text))) {
-    const { byteStart, byteEnd } = matchByteRange(text, match)
-    facets.push({
-      $type: 'app.bsky.richtext.facet',
-      index: { byteStart, byteEnd },
-      features: [{ $type: 'app.bsky.richtext.facet#tag', tag: match[1].toLowerCase() }],
-    })
-  }
-
-  if (!facets.length) return undefined
-  facets.sort((a, b) => a.index.byteStart - b.index.byteStart)
-  return facets
 }
 
 export function getStoreDisplayName(store?: string | { code?: string; name?: string } | null): string {

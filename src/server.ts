@@ -5,6 +5,7 @@ import { COMPATIBILITY_DATE, freestuffUrl } from './config'
 import { enqueueProducts } from './jobs'
 import { isProduct, verifyEvent, WebhookRejection } from './webhook'
 import { toPostingProduct } from './product'
+import { skippedAccounts } from './filters'
 import type { Env } from './env'
 
 const app = new Hono<{ Bindings: Env }>()
@@ -20,7 +21,7 @@ app.post('/event', async c => {
   if (!c.env.FREESTUFF_PUBLIC_KEY) return c.json({ error: 'Public key is not configured' }, 503)
   let event
   try {
-    event = verifyEvent(await c.req.arrayBuffer(), c.req.raw.headers, c.env.FREESTUFF_PUBLIC_KEY)
+    event = verifyEvent(await c.req.arrayBuffer(), c.req.raw.headers, c.env.FREESTUFF_PUBLIC_KEY, c.env)
   } catch (error) {
     const reason = error instanceof WebhookRejection ? error.reason : 'invalid_event'
     const status = error instanceof WebhookRejection ? error.status : 400
@@ -72,7 +73,10 @@ app.post('/product', async c => {
   }
   const config = await c.env.SATELLITE_CONFIG.getByName('config').getConfig()
   const parsed = parseProduct({ ...product, images: product.images ?? [] })
-  const jobs = await enqueueProducts([toPostingProduct(parsed)], config, c.env)
+  const snapshot = toPostingProduct(parsed)
+  const jobs = await enqueueProducts([snapshot], config, c.env)
+  const skipped = skippedAccounts(snapshot, config.accounts)
+  const details = Object.keys(skipped).length ? { skippedAccounts: skipped } : {}
   if (jobs === 0) {
     return c.json({
       success: true,
@@ -81,9 +85,10 @@ app.post('/product', async c => {
       productId,
       productType: parsed.type,
       jobs,
+      ...details,
     }, 200)
   }
-  return c.json({ success: true, status: 'queued', productId, jobs }, 202)
+  return c.json({ success: true, status: 'queued', productId, jobs, ...details }, 202)
 })
 
 export default app

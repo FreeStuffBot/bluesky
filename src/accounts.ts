@@ -1,4 +1,6 @@
 import type { PostingProduct as Product } from './product'
+import { getFilterReason, isProductFilters, type ProductFilters } from './filters'
+import { isMentionSettings, type MentionSettings } from './mentions'
 
 export type BlueskyAccountConfig = {
   identifier: string
@@ -6,9 +8,13 @@ export type BlueskyAccountConfig = {
   serviceUrl?: string
   enabled?: boolean
   productTypes?: string[]
+  filters?: ProductFilters
+  mentions?: MentionSettings
 }
 
 export type AccountMap = Record<string, BlueskyAccountConfig>
+export type SatelliteAccountConfig = Partial<BlueskyAccountConfig>
+export type SatelliteAccountMap = Record<string, SatelliteAccountConfig>
 
 export function parseAccounts(value: unknown): AccountMap | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
@@ -18,19 +24,29 @@ export function parseAccounts(value: unknown): AccountMap | undefined {
 }
 
 function isAccountConfig(value: unknown): value is BlueskyAccountConfig {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false
-  }
+  return isSatelliteAccountConfig(value)
+    && typeof value.identifier === 'string'
+    && typeof value.password === 'string'
+}
 
-  const account = value as Partial<BlueskyAccountConfig>
-  return typeof account.identifier === 'string'
-    && account.identifier.trim().length > 0
-    && typeof account.password === 'string'
-    && account.password.length > 0
+export function parseSatelliteAccounts(value: unknown): SatelliteAccountMap | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const entries = Object.entries(value)
+  if (!entries.every(([name, account]) => name.trim().length > 0 && isSatelliteAccountConfig(account))) return undefined
+  return Object.fromEntries(entries)
+}
+
+function isSatelliteAccountConfig(value: unknown): value is SatelliteAccountConfig {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const account = value as SatelliteAccountConfig
+  return (account.identifier === undefined || typeof account.identifier === 'string' && account.identifier.trim().length > 0)
+    && (account.password === undefined || typeof account.password === 'string' && account.password.length > 0)
     && (account.serviceUrl === undefined || isHttpUrl(account.serviceUrl))
     && (account.enabled === undefined || typeof account.enabled === 'boolean')
     && (account.productTypes === undefined
       || (Array.isArray(account.productTypes) && account.productTypes.every(type => typeof type === 'string')))
+    && (account.filters === undefined || isProductFilters(account.filters))
+    && (account.mentions === undefined || isMentionSettings(account.mentions))
 }
 
 export function isHttpUrl(value: unknown): value is string {
@@ -78,6 +94,6 @@ export function getAccountsForProduct(
   accountMeta: Record<string, BlueskyAccountConfig>,
 ): string[] {
   return Object.entries(accountMeta)
-    .filter(([, config]) => isAccountEnabled(config, product.type as string))
+    .filter(([, config]) => getFilterReason(product, config) === undefined)
     .map(([key]) => key)
 }
